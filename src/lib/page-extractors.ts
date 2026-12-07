@@ -83,15 +83,60 @@ export function extractLinkedInProfile(): Record<string, string> {
     return null;
   }
 
-  /** Vanity name of the profile in the address bar ("marietormey" for /in/marietormey/overlay/…). */
-  function profileSlug(): string {
-    const m = window.location.pathname.match(/\/in\/([^/?#]+)/i);
+  function slugFromHref(href: string | null | undefined): string {
+    const m = (href || "").match(/\/in\/([^/?#]+)/i);
     if (!m) return "";
     try {
       return decodeURIComponent(m[1]).toLowerCase();
     } catch {
       return m[1].toLowerCase();
     }
+  }
+
+  /** LinkedIn's internal member id form of a profile URL (/in/ACoAA…), not the public vanity name. */
+  function isMemberIdSlug(slug: string): boolean {
+    return /^acoa[a-z0-9_-]{10,}$/i.test(slug);
+  }
+
+  let cachedSlug: string | null = null;
+
+  /**
+   * Vanity name of the profile being viewed ("marietormey"), also when the address bar
+   * holds /overlay/contact-info or the internal /in/ACoAA… id.
+   */
+  function profileSlug(): string {
+    if (cachedSlug !== null) return cachedSlug;
+    const fromUrl = slugFromHref(window.location.pathname);
+    let slug = fromUrl;
+
+    if (fromUrl && isMemberIdSlug(fromUrl)) {
+      const memberId = (window.location.pathname.match(/\/in\/([^/?#]+)/i) || [])[1] || "";
+      const candidates = [
+        slugFromHref(document.querySelector("link[rel='canonical']")?.getAttribute("href")),
+        slugFromHref(metaContent('meta[property="og:url"]')),
+      ];
+      for (const el of queryDeep("main a[href*='/in/']")) {
+        if (el.querySelector("h1, h2")) candidates.push(slugFromHref(el.getAttribute("href")));
+      }
+      slug = candidates.find((c) => c && !isMemberIdSlug(c)) || "";
+
+      if (!slug && memberId) {
+        const idPattern = new RegExp(memberId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        document.querySelectorAll("script, code").forEach((el) => {
+          if (slug) return;
+          const text = (el.textContent || "").replace(/\\"/g, '"');
+          const hit = idPattern.exec(text);
+          if (!hit) return;
+          const around = text.slice(Math.max(0, hit.index - 1500), hit.index + 1500);
+          const pub = around.match(/"publicIdentifier"\s*:\s*"([^"]+)"/);
+          if (pub) slug = pub[1].toLowerCase();
+        });
+      }
+      if (!slug) slug = fromUrl;
+    }
+
+    cachedSlug = slug;
+    return slug;
   }
 
   /**
@@ -223,6 +268,7 @@ export function extractLinkedInProfile(): Record<string, string> {
       }
     }
 
+    if (!looksLikePersonName(fullName)) fullName = "";
     const { firstName, lastName } = parseName(fullName);
     if (firstName || lastName || jobTitle) {
       return { firstName, lastName, jobTitle, location: "" };
@@ -230,21 +276,28 @@ export function extractLinkedInProfile(): Record<string, string> {
     return null;
   }
 
+  /** Page/section names LinkedIn shows in headings and titles that are not a person. */
+  const NOT_A_NAME =
+    /\b(linkedin|feed|home|messaging|notifications?|my network|network|search|jobs?|contact info|recruiter|sales navigator|overlay|premium|for business|activity|about|experience|education|skills|people you may know|people also viewed|groups?|events?|settings|sign in|join now)\b/i;
+
+  function looksLikePersonName(text: string): boolean {
+    if (!text || text.length < 2 || text.length > 80) return false;
+    if (/\d|@|https?:/i.test(text)) return false;
+    if (NOT_A_NAME.test(text)) return false;
+    const words = text.split(/\s+/).filter(Boolean);
+    return words.length >= 1 && words.length <= 6;
+  }
+
   function nameFromDocumentTitle(): string {
     const name = cleanLinkedInTitle(document.title || "").replace(/^\(\d+\+?\)\s*/, "");
-    if (!name || /\d/.test(name)) return "";
-    if (/linkedin|feed|messaging|notifications|search|jobs|contact info|recruiter|sales navigator|overlay/i.test(name)) {
-      return "";
-    }
-    const words = name.split(/\s+/).filter(Boolean);
-    return words.length >= 1 && words.length <= 6 && name.length < 80 ? name : "";
+    return looksLikePersonName(name) ? name : "";
   }
 
   function nameFromTopCard(): string {
     const card = findProfileTopCard();
     const el = card ? findProfileNameElement(card) : null;
     const text = trim(el?.textContent || "");
-    return text && text.length < 80 && !/linkedin|experience|education|contact info/i.test(text) ? text : "";
+    return looksLikePersonName(text) ? text : "";
   }
 
   /** Current employer shown beside the top card ("MAT Recruitment"). */
@@ -297,7 +350,7 @@ export function extractLinkedInProfile(): Record<string, string> {
     for (const sel of selectors) {
       for (const el of queryDeep(sel)) {
         const text = trim(el.textContent || "");
-        if (text && text.length > 1 && text.length < 80 && !/linkedin|experience|education/i.test(text)) {
+        if (looksLikePersonName(text)) {
           return text;
         }
       }
@@ -916,24 +969,13 @@ export function extractLinkedInProfile(): Record<string, string> {
     let phone = findPhoneFromSduiContact();
     let address = "";
 
-    for (const a of queryDeep("a[href^='mailto:']")) {
-      const href = (a as HTMLAnchorElement).href?.replace(/^mailto:/i, "").split("?")[0] || "";
-      if (href && href.includes("@")) {
-        email = href;
-        break;
-      }
-    }
-
-    for (const a of queryDeep("a[href^='tel:']")) {
-      const href = (a as HTMLAnchorElement).href?.replace(/^tel:/i, "") || "";
-      if (href) {
-        phone = href;
-        break;
-      }
-    }
-
+    // Email/phone are only read from the profile's Contact info section: other mailto
+    // links on the page (footer, the viewer's own menu) are not this person's.
     const contactRoots = [
       ...document.querySelectorAll('[componentkey*="ContactInfoDetailSection"]'),
+      ...Array.from(document.querySelectorAll("[role='dialog']")).filter((d) =>
+        /^\s*contact info/i.test(d.textContent || "")
+      ),
       document.querySelector("#contact-info"),
       document.querySelector("section.pv-contact-info"),
       document.querySelector("[class*='contact-info']"),

@@ -162,10 +162,12 @@ export function linkedInDomContactFetch(): LinkedInContact {
 
   const contactSections = [
     ...document.querySelectorAll('[componentkey*="ContactInfoDetailSection"]'),
+    ...Array.from(document.querySelectorAll("[role='dialog']")).filter((d) =>
+      /^\s*contact info/i.test(d.textContent || "")
+    ),
     document.querySelector("[data-view-name='profile-contact-info']"),
     document.querySelector("#contact-info"),
     document.querySelector(".artdeco-modal__content"),
-    document.body,
   ].filter(Boolean) as Element[];
 
   for (const section of contactSections) {
@@ -290,6 +292,9 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
 
     const contactSections = [
       ...document.querySelectorAll('[componentkey*="ContactInfoDetailSection"]'),
+      ...Array.from(document.querySelectorAll("[role='dialog']")).filter((d) =>
+        /^\s*contact info/i.test(d.textContent || "")
+      ),
       document.querySelector("[data-view-name='profile-contact-info']"),
       document.querySelector("#contact-info"),
       document.querySelector(".artdeco-modal__content"),

@@ -105,11 +105,17 @@ function mergeExtractionResults(
   if (!primary) return secondary;
   if (!secondary) return primary;
 
+  // First and last name always come from the same pass: mixing them across passes
+  // gave "Notifications Tormey" when the first pass read the previous page.
+  const namePair =
+    primary.firstName || primary.lastName
+      ? { firstName: primary.firstName || "", lastName: primary.lastName || "" }
+      : { firstName: secondary.firstName || "", lastName: secondary.lastName || "" };
+
   return {
     ...primary,
     ...secondary,
-    firstName: primary.firstName || secondary.firstName || "",
-    lastName: primary.lastName || secondary.lastName || "",
+    ...namePair,
     email: primary.email || secondary.email || "",
     phone: primary.phone || secondary.phone || "",
     jobTitle: primary.jobTitle || secondary.jobTitle || "",
@@ -123,6 +129,53 @@ function mergeExtractionResults(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * LinkedIn swaps pages in place, so straight after navigating (e.g. from Notifications)
+ * the tab still shows the previous page's title and headings. Wait until the title and
+ * the top card both belong to a profile before reading it.
+ */
+async function waitForLinkedInProfile(tabId: number, maxMs = 6000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < maxMs) {
+    try {
+      const [result] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          if (!/\/in\//i.test(window.location.pathname)) return false;
+          const title = (document.title || "")
+            .replace(/^\(\d+\+?\)\s*/, "")
+            .replace(/\s*[|\-–—]\s*LinkedIn.*$/i, "")
+            .trim();
+          if (!title || /^(feed|notifications?|messaging|my network|jobs|search|linkedin)$/i.test(title)) {
+            return false;
+          }
+          const heading = document.querySelector(
+            "main a[href*='/in/'] h1, main a[href*='/in/'] h2, main h1, [data-view-name='profile-card'] h2"
+          );
+          const headingText = (heading?.textContent || "").trim();
+          // The title is "<Name> | LinkedIn" on a profile; the top card heading must show that name.
+          return !!headingText && title.toLowerCase().includes(headingText.toLowerCase().split(/\s+/)[0]);
+        },
+      });
+      if (result?.result) return;
+    } catch {
+      return;
+    }
+    await sleep(300);
+  }
+}
+
+/** Never fill in the signed-in ApplyBox user's own email as the person's. */
+async function viewerEmail(): Promise<string> {
+  try {
+    const stored = await chrome.storage.local.get(["currentUser"]);
+    const email = (stored.currentUser as { email?: string } | undefined)?.email;
+    return (email || "").trim().toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
 async function extractViaInjection(
@@ -350,6 +403,8 @@ export async function fetchCandidateFromTab(tabId: number, tabUrl: string): Prom
     };
   }
 
+  if (source === "linkedin") await waitForLinkedInProfile(tabId);
+
   // Primary: inject extractor directly into page DOM (most reliable)
   let raw = await extractViaInjection(tabId, source);
 
@@ -427,6 +482,9 @@ export async function fetchCandidateFromTab(tabId: number, tabUrl: string): Prom
       }
     }
   }
+
+  const ownEmail = await viewerEmail();
+  if (ownEmail && candidate.email.trim().toLowerCase() === ownEmail) candidate.email = "";
 
   let headshot: HeadshotData | null = await fetchHeadshotFromTab(
     tabId,
