@@ -3,6 +3,7 @@ import { Header } from "./components/Header";
 import { LoginView } from "./components/LoginView";
 import { TenantSelectView } from "./components/TenantSelectView";
 import { CandidateView } from "./components/CandidateView";
+import { ClientContactView } from "./components/ClientContactView";
 import { getBrowserTab } from "@/lib/browser-tab-client";
 import { sendMessage } from "@/lib/messaging";
 import { getProfileKey } from "@/lib/profile-url";
@@ -14,6 +15,7 @@ import type { FetchHint } from "@/lib/candidate-fetch";
 import type { AuthState, Candidate } from "@/types";
 
 type View = "loading" | "login" | "tenant" | "candidate";
+type Mode = "candidate" | "client";
 
 const EMPTY_CANDIDATE: Candidate = {
   firstName: "",
@@ -40,6 +42,7 @@ function Spinner() {
 
 export default function App() {
   const [view, setView] = useState<View>("loading");
+  const [mode, setMode] = useState<Mode>("candidate");
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [candidate, setCandidate] = useState<Candidate>(EMPTY_CANDIDATE);
   const [source, setSource] = useState("unknown");
@@ -193,8 +196,14 @@ export default function App() {
     applyHeadshot(null);
     applyCvFile(null);
     lastFetchedProfileKey.current = null;
+    setMode("candidate");
     setView("login");
   };
+
+  const tenantName =
+    auth?.memberships.find((m) => m.tenant.id === auth.activeTenantId)?.tenant.name ??
+    auth?.memberships[0]?.tenant.name ??
+    null;
 
   return (
     <div className="flex h-[100dvh] max-h-[100dvh] min-h-[480px] flex-col">
@@ -205,27 +214,66 @@ export default function App() {
         <TenantSelectView memberships={auth.memberships} onSelected={resolvePostLoginView} />
       )}
       {view === "candidate" && auth?.user && (
-        <CandidateView
-          user={auth.user}
-          tenantName={
-            auth.memberships.find((m) => m.tenant.id === auth.activeTenantId)?.tenant.name ??
-            auth.memberships[0]?.tenant.name ??
-            null
-          }
-          candidate={candidate}
-          source={source}
-          profileKey={profileKey}
-          headshot={headshot}
-          headshotPreview={headshotPreview}
-          fetchHint={fetchHint}
-          fetching={fetching}
-          onRefetch={tryFetchCandidate}
-          onLogout={handleLogout}
-          onCandidateChange={setCandidate}
-          onHeadshotChange={applyHeadshot}
-          cvFile={cvFile}
-          onCvFileChange={setCvFile}
-        />
+        <>
+          <div className="shrink-0 border-b border-border px-4 pt-2 pb-2">
+            <div role="tablist" className="flex h-9 w-full items-center rounded-md bg-muted p-1 text-sm">
+              {(
+                [
+                  ["candidate", "Candidate"],
+                  ["client", "Client"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === value}
+                  onClick={() => setMode(value)}
+                  className={`flex-1 rounded-sm px-3 py-1 font-medium transition-all ${
+                    mode === value
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={mode === "candidate" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <CandidateView
+              user={auth.user}
+              tenantName={tenantName}
+              candidate={candidate}
+              source={source}
+              profileKey={profileKey}
+              headshot={headshot}
+              headshotPreview={headshotPreview}
+              fetchHint={fetchHint}
+              fetching={fetching}
+              onRefetch={tryFetchCandidate}
+              onLogout={handleLogout}
+              onCandidateChange={setCandidate}
+              onHeadshotChange={applyHeadshot}
+              cvFile={cvFile}
+              onCvFileChange={setCvFile}
+            />
+          </div>
+          {mode === "client" && (
+            <ClientContactView
+              user={auth.user}
+              tenantName={tenantName}
+              candidate={candidate}
+              source={source}
+              headshot={headshot}
+              headshotPreview={headshotPreview}
+              fetching={fetching}
+              onRefetch={() => tryFetchCandidate()}
+              onLogout={handleLogout}
+              onHeadshotChange={applyHeadshot}
+            />
+          )}
+        </>
       )}
     </div>
   );
