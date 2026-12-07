@@ -162,6 +162,9 @@ export function linkedInDomContactFetch(): LinkedInContact {
 
   const contactSections = [
     ...document.querySelectorAll('[componentkey*="ContactInfoDetailSection"]'),
+    ...Array.from(document.querySelectorAll("dialog")).filter((d) =>
+      /^\s*contact info/i.test(d.textContent || "")
+    ),
     ...Array.from(document.querySelectorAll("[role='dialog']")).filter((d) =>
       /^\s*contact info/i.test(d.textContent || "")
     ),
@@ -242,6 +245,11 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  // Local copy: this function is injected on its own, so it cannot call module helpers.
+  function hasData(contact: { email: string; phone: string; address: string }): boolean {
+    return !!(contact.email || contact.phone || contact.address);
+  }
+
   function extractPhoneFromText(text: string): string {
     const match = text.match(/(\+?\d[\d\s().-]{8,}\d)/);
     return match ? trim(match[1]) : "";
@@ -292,6 +300,9 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
 
     const contactSections = [
       ...document.querySelectorAll('[componentkey*="ContactInfoDetailSection"]'),
+      ...Array.from(document.querySelectorAll("dialog")).filter((d) =>
+        /^\s*contact info/i.test(d.textContent || "")
+      ),
       ...Array.from(document.querySelectorAll("[role='dialog']")).filter((d) =>
         /^\s*contact info/i.test(d.textContent || "")
       ),
@@ -357,7 +368,7 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
 
   function isContactPanelOpen(): boolean {
     if (document.querySelector('[componentkey*="ContactInfoDetailSection"]')) {
-      return domContactHasData(parseDomContact());
+      return hasData(parseDomContact());
     }
 
     return !!(
@@ -405,26 +416,54 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
   }
 
   let contact = parseDomContact();
-  if (domContactHasData(contact)) return contact;
+  if (hasData(contact)) return contact;
+
+  function closeContactPanel(): void {
+    for (const dialog of Array.from(document.querySelectorAll("dialog, [role='dialog']"))) {
+      if (!/^\s*contact info/i.test(dialog.textContent || "")) continue;
+      const close = dialog.querySelector(
+        "button[aria-label*='Dismiss' i], button[aria-label*='Close' i]"
+      ) as HTMLElement | null;
+      if (close) {
+        close.click();
+        return;
+      }
+    }
+    if (/\/overlay\/contact-info/i.test(window.location.pathname)) history.back();
+  }
 
   const trigger = findContactInfoTrigger();
   if (trigger) {
     trigger.click();
     await waitForContactPanel();
     contact = parseDomContact();
-    if (domContactHasData(contact)) return contact;
-
-    // LinkedIn SPA may need a second tick after overlay paint
-    await sleep(600);
-    contact = parseDomContact();
+    if (!hasData(contact)) {
+      // LinkedIn SPA may need a second tick after overlay paint
+      await sleep(600);
+      contact = parseDomContact();
+    }
+    closeContactPanel();
   }
 
   return contact;
 }
 
 export async function linkedInVoyagerContactFetch(): Promise<LinkedInContact> {
+  // Injected on its own: no module helpers or constants may be referenced here.
+  const empty = { email: "", phone: "", address: "" };
   const match = window.location.href.match(/linkedin\.com\/in\/([^/?#]+)/i);
-  if (!match) return { ...EMPTY_CONTACT };
+  if (!match) return empty;
+
+  function readPayload(data: unknown): LinkedInContact {
+    const text = JSON.stringify(data ?? {});
+    const email = (text.match(/"emailAddress"\s*:\s*"([^"]+@[^"]+)"/) || [])[1] || "";
+    const phone =
+      (text.match(/"phoneNumbers"\s*:\s*\[[^\]]*?"number"\s*:\s*"([^"]+)"/) || [])[1] ||
+      (text.match(/"number"\s*:\s*"(\+?[0-9][0-9\s\-().]{6,})"/) || [])[1] ||
+      "";
+    const address = (text.match(/"address"\s*:\s*"([^"]{4,220})"/) || [])[1] || "";
+    return { email: email.trim(), phone: phone.trim(), address: address.trim() };
+  }
 
   const vanity = decodeURIComponent(match[1]);
   const csrf =
@@ -447,14 +486,14 @@ export async function linkedInVoyagerContactFetch(): Promise<LinkedInContact> {
         },
       });
       if (!res.ok) continue;
-      const contact = parseContactPayload(await res.json());
+      const contact = readPayload(await res.json());
       if (contact.email || contact.phone || contact.address) return contact;
     } catch {
       /* try next */
     }
   }
 
-  return { ...EMPTY_CONTACT };
+  return empty;
 }
 
 function getVanityName(profileUrl: string): string | null {
