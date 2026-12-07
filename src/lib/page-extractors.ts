@@ -112,6 +112,8 @@ export function extractLinkedInProfile(): Record<string, string> {
     if (fromUrl && isMemberIdSlug(fromUrl)) {
       const memberId = (window.location.pathname.match(/\/in\/([^/?#]+)/i) || [])[1] || "";
       const candidates = [
+        // The top card's "Contact info" link always carries the public vanity URL.
+        slugFromHref(document.querySelector("a[href*='/overlay/contact-info']")?.getAttribute("href")),
         slugFromHref(document.querySelector("link[rel='canonical']")?.getAttribute("href")),
         slugFromHref(metaContent('meta[property="og:url"]')),
       ];
@@ -1036,6 +1038,19 @@ export function extractLinkedInProfile(): Record<string, string> {
           if (addressIndex >= 0 && lines[addressIndex + 1]) {
             address = extractAddressFromText(lines[addressIndex + 1]);
           }
+        }
+      }
+    }
+
+    // Fallback: an email the person published in their own profile content (About,
+    // banner text). Header, menus and page data are excluded — they can be the viewer's.
+    if (!email) {
+      for (const a of queryDeep("main a[href^='mailto:']")) {
+        if (a.closest("header, nav, aside, [role='banner'], [role='navigation']")) continue;
+        const href = (a as HTMLAnchorElement).href?.replace(/^mailto:/i, "").split("?")[0] || "";
+        if (href.includes("@")) {
+          email = href;
+          break;
         }
       }
     }
