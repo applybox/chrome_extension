@@ -45,6 +45,7 @@ function normalizeCandidate(
     location: raw.location || "",
     notes: raw.notes || raw.migrationNote || "",
     source,
+    company: raw.company || "",
   };
 }
 

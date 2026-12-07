@@ -43,6 +43,8 @@ export interface Candidate {
   location: string;
   notes: string;
   source: string;
+  /** Current employer read from the profile (LinkedIn), used by the Client tab. */
+  company?: string;
 }
 
 export interface AuthState {

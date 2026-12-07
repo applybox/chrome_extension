@@ -83,7 +83,23 @@ export function extractLinkedInProfile(): Record<string, string> {
     return null;
   }
 
-  function parseFromEmbeddedJson(): {
+  /** Vanity name of the profile in the address bar ("marietormey" for /in/marietormey/overlay/…). */
+  function profileSlug(): string {
+    const m = window.location.pathname.match(/\/in\/([^/?#]+)/i);
+    if (!m) return "";
+    try {
+      return decodeURIComponent(m[1]).toLowerCase();
+    } catch {
+      return m[1].toLowerCase();
+    }
+  }
+
+  /**
+   * LinkedIn embeds many people in its page data (the viewer, mutual connections,
+   * "people also viewed"). Only read fields from the record whose publicIdentifier
+   * is the profile in the address bar, otherwise another person's name is picked up.
+   */
+  function parseFromEmbeddedJson(slug: string): {
     firstName: string;
     lastName: string;
     jobTitle: string;
@@ -91,18 +107,20 @@ export function extractLinkedInProfile(): Record<string, string> {
     email: string;
     phone: string;
   } | null {
+    if (!slug) return null;
+    const slugPattern = new RegExp(
+      `"publicIdentifier"\\s*:\\s*"${slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`,
+      "i"
+    );
     const blobs: string[] = [];
     document.querySelectorAll("script, code").forEach((el) => {
-      const text = el.textContent || "";
-      if (
-        text.length > 50 &&
-        (text.includes("firstName") ||
-          text.includes("headline") ||
-          text.includes("emailAddress") ||
-          text.includes("phoneNumber"))
-      ) {
-        blobs.push(text);
-      }
+      const text = (el.textContent || "").replace(/\\"/g, '"');
+      if (text.length < 50) return;
+      const match = slugPattern.exec(text);
+      if (!match) return;
+      // The person's own fields sit in the same object as their publicIdentifier.
+      const start = Math.max(0, match.index - 2500);
+      blobs.push(text.slice(start, match.index + 2500));
     });
 
     let firstName = "";
@@ -210,6 +228,42 @@ export function extractLinkedInProfile(): Record<string, string> {
       return { firstName, lastName, jobTitle, location: "" };
     }
     return null;
+  }
+
+  function nameFromDocumentTitle(): string {
+    const name = cleanLinkedInTitle(document.title || "").replace(/^\(\d+\+?\)\s*/, "");
+    if (!name || /\d/.test(name)) return "";
+    if (/linkedin|feed|messaging|notifications|search|jobs|contact info|recruiter|sales navigator|overlay/i.test(name)) {
+      return "";
+    }
+    const words = name.split(/\s+/).filter(Boolean);
+    return words.length >= 1 && words.length <= 6 && name.length < 80 ? name : "";
+  }
+
+  function nameFromTopCard(): string {
+    const card = findProfileTopCard();
+    const el = card ? findProfileNameElement(card) : null;
+    const text = trim(el?.textContent || "");
+    return text && text.length < 80 && !/linkedin|experience|education|contact info/i.test(text) ? text : "";
+  }
+
+  /** Current employer shown beside the top card ("MAT Recruitment"). */
+  function findCurrentCompany(): string {
+    for (const el of queryDeep("[aria-label^='Current company']")) {
+      const label = trim(el.getAttribute("aria-label") || "")
+        .replace(/^Current company:\s*/i, "")
+        .replace(/\.?\s*Click to skip.*$/i, "");
+      if (label) return label;
+    }
+    const card = findProfileTopCard();
+    if (card) {
+      for (const link of queryDeep("a[href*='/company/']", card as unknown as Document)) {
+        if (link.closest("#experience, [data-view-name='profile-card-experience']")) continue;
+        const text = trim(link.textContent || "");
+        if (text && text.length < 120) return text;
+      }
+    }
+    return "";
   }
 
   function nameFromProfileImage(): string {
@@ -1004,7 +1058,11 @@ export function extractLinkedInProfile(): Record<string, string> {
       const nameMatches = nameParts.every((part) => alt.includes(part));
       if (
         nameMatches &&
-        (alt.includes("profile") || alt.includes("photo") || alt.includes("picture"))
+        (alt.includes("profile") ||
+          alt.includes("photo") ||
+          alt.includes("picture") ||
+          alt.trim() === nameParts.join(" ") ||
+          isProfilePhotoSrc(src))
       ) {
         return src;
       }
@@ -1013,13 +1071,43 @@ export function extractLinkedInProfile(): Record<string, string> {
     return "";
   }
 
+  /** The large photo in the top card — mutual-connection avatars there are small. */
+  function findLargeTopCardPhoto(): string {
+    const card = findProfileTopCard();
+    if (!card) return "";
+    let best = "";
+    let bestSize = 0;
+    for (const img of queryDeep("img", card as unknown as Document)) {
+      const src = (img as HTMLImageElement).src || "";
+      if (!src.startsWith("http") || !isProfilePhotoSrc(src) || isNavOrHeaderImage(img)) continue;
+      const rect = img.getBoundingClientRect();
+      const size = Math.max(
+        rect.width,
+        Number(img.getAttribute("width")) || 0,
+        (img as HTMLImageElement).naturalWidth || 0
+      );
+      if (size >= 80 && size > bestSize) {
+        best = src;
+        bestSize = size;
+      }
+    }
+    return best;
+  }
+
   function findHeadshotFromEmbedded(profileName: string): string {
+    const slug = profileSlug();
     const blobs: string[] = [];
     document.querySelectorAll("script, code").forEach((el) => {
       const text = el.textContent || "";
-      if (text.includes("profile-displayphoto") || text.includes("displayImage")) {
+      if (!(text.includes("profile-displayphoto") || text.includes("displayImage"))) return;
+      if (!slug) {
         blobs.push(text);
+        return;
       }
+      // Only the record of the profile being viewed — other people's photos sit in the same data.
+      const normalized = text.replace(/\\"/g, '"');
+      const idx = normalized.toLowerCase().indexOf(`"publicidentifier":"${slug}"`);
+      if (idx >= 0) blobs.push(normalized.slice(Math.max(0, idx - 4000), idx + 4000));
     });
 
     const firstName = profileName.split(/\s+/)[0]?.toLowerCase() || "";
@@ -1054,6 +1142,9 @@ export function extractLinkedInProfile(): Record<string, string> {
     const byName = findHeadshotByName(profileName);
     if (byName) return byName;
 
+    const large = findLargeTopCardPhoto();
+    if (large) return large;
+
     const embedded = findHeadshotFromEmbedded(profileName);
     if (embedded) return embedded;
 
@@ -1074,15 +1165,26 @@ export function extractLinkedInProfile(): Record<string, string> {
     return contact;
   }
 
-  const profileUrl = window.location.href.split("?")[0].split("#")[0];
+  const slug = profileSlug();
+  const profileUrl = slug
+    ? `https://www.linkedin.com/in/${encodeURIComponent(slug)}/`
+    : window.location.href.split("?")[0].split("#")[0];
 
-  // Priority: JSON-LD → embedded JSON → meta tags → DOM
+  // Name priority: JSON-LD → page title → top card → this profile's embedded record → meta.
+  // og:title/meta can be stale after in-app navigation, so they come last.
   const jsonLd = parseFromJsonLd();
-  const embedded = parseFromEmbeddedJson();
+  const embedded = parseFromEmbeddedJson(slug);
   const meta = parseFromMeta();
 
-  let firstName = jsonLd?.firstName || embedded?.firstName || meta?.firstName || "";
-  let lastName = jsonLd?.lastName || embedded?.lastName || meta?.lastName || "";
+  const visibleName = nameFromDocumentTitle() || nameFromTopCard();
+  const visibleParsed = parseName(visibleName);
+
+  let firstName = jsonLd?.firstName || visibleParsed.firstName || embedded?.firstName || meta?.firstName || "";
+  let lastName = jsonLd?.firstName
+    ? jsonLd.lastName
+    : visibleParsed.firstName
+      ? visibleParsed.lastName
+      : embedded?.lastName || meta?.lastName || "";
   let jobTitle = embedded?.jobTitle || jsonLd?.jobTitle || "";
   let summary = "";
   let experience = "";
@@ -1115,6 +1217,7 @@ export function extractLinkedInProfile(): Record<string, string> {
     experience,
     location: mergeLocation(location, contact.address),
     profileUrl,
+    company: findCurrentCompany(),
     headshotUrl: findHeadshotUrl(fullName),
   };
 }

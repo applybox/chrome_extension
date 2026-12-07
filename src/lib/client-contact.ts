@@ -60,6 +60,8 @@ export function clientContactFromCandidate(candidate: Candidate): ClientContactF
  * ("Title\nCompany · Full-time\n…"), else "… at Company" in the headline.
  */
 export function guessCompanyName(candidate: Candidate): string {
+  if (candidate.company?.trim()) return candidate.company.trim();
+
   const firstEntry = candidate.experience.split(/\n{2,}/)[0] ?? "";
   const lines = firstEntry.split("\n").map((l) => l.trim()).filter(Boolean);
   if (lines[1] && !/\d{4}|present/i.test(lines[1])) {
@@ -67,8 +69,12 @@ export function guessCompanyName(candidate: Candidate): string {
     if (company && company.length <= 120) return company;
   }
 
-  const atMatch = candidate.jobTitle.match(/\s(?:at|@)\s+([^|•·,]+)/i);
-  if (atMatch?.[1]) return atMatch[1].trim();
+  // "Managing Director @ MAT Recruitment - Disrupter and …" → "MAT Recruitment"
+  const atMatch = candidate.jobTitle.match(/(?:^|\s)(?:at|@)\s*([^|•·,]+)/i);
+  if (atMatch?.[1]) {
+    const company = atMatch[1].split(/\s+[-–—]\s+|\s+\/\s+/)[0].trim();
+    if (company && company.length <= 80) return company;
+  }
 
   return "";
 }
