@@ -58,6 +58,7 @@ export function ClientContactView({
   const [searching, setSearching] = useState(false);
   const [clientTypes, setClientTypes] = useState<ClientTypeOption[]>([]);
   const [clientType, setClientType] = useState("");
+  const [clientWebsite, setClientWebsite] = useState(() => candidate.companyWebsite ?? "");
   const [existing, setExisting] = useState<ExistingContact | null>(null);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -68,6 +69,7 @@ export function ClientContactView({
   useEffect(() => {
     setForm(clientContactFromCandidate(candidate));
     setCompanyQuery(guessCompanyName(candidate));
+    setClientWebsite(candidate.companyWebsite ?? "");
     setSelectedClient(null);
     setError(null);
     setSuccess(null);
@@ -177,7 +179,9 @@ export function ClientContactView({
     try {
       const result = await saveClientContact(
         form,
-        target ? { id: target.id } : { name: companyQuery, type: clientType || undefined },
+        target
+          ? { id: target.id, website: clientWebsite }
+          : { name: companyQuery, type: clientType || undefined, website: clientWebsite },
         headshot ? headshotDataToFile(headshot) : null,
         await getExtensionSession()
       );
@@ -336,6 +340,26 @@ export function ClientContactView({
                 </div>
               )}
             </>
+          )}
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor="client-website">Company website (optional)</Label>
+          <Input
+            id="client-website"
+            type="url"
+            value={clientWebsite}
+            placeholder="https://"
+            onChange={(e) => {
+              setClientWebsite(e.target.value);
+              setSuccess(null);
+            }}
+            disabled={busy}
+          />
+          {!willCreateClient && clientWebsite.trim() && (
+            <p className="text-xs text-muted-foreground">
+              Added to the client only if it has no website yet.
+            </p>
           )}
         </div>
 

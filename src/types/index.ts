@@ -45,6 +45,8 @@ export interface Candidate {
   source: string;
   /** Current employer read from the profile (LinkedIn), used by the Client tab. */
   company?: string;
+  /** Company website from LinkedIn Contact info, used by the Client tab. */
+  companyWebsite?: string;
 }
 
 export interface AuthState {

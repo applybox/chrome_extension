@@ -473,6 +473,7 @@ export async function fetchCandidateFromTab(tabId: number, tabUrl: string): Prom
     const contact = await fetchLinkedInContactFromTab(tabId, tabUrl);
     if (contact.email && !candidate.email) candidate.email = contact.email;
     if (contact.phone) candidate.phone = contact.phone;
+    if (contact.website) candidate.companyWebsite = contact.website;
     if (contact.address) {
       const profileLocation = candidate.location || "";
       if (!profileLocation || contact.address.length >= profileLocation.length) {

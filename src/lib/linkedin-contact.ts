@@ -7,9 +7,19 @@ export interface LinkedInContact {
   email: string;
   phone: string;
   address: string;
+  /** Company website from the Contact info "Website" row (falls back to the first non-personal site). */
+  website: string;
 }
 
-const EMPTY_CONTACT: LinkedInContact = { email: "", phone: "", address: "" };
+const EMPTY_CONTACT: LinkedInContact = { email: "", phone: "", address: "", website: "" };
+
+function websiteFromPayloadText(text: string): string {
+  const block = text.match(/"websites"\s*:\s*\[([\s\S]*?)\]\s*[,}]/);
+  if (!block) return "";
+  const urls = Array.from(block[1].matchAll(/"url"\s*:\s*"(https?:[^"]+)"/g));
+  const company = urls.find((m) => /COMPANY/i.test(block[1].slice(Math.max(0, (m.index ?? 0) - 300), (m.index ?? 0) + 300)));
+  return (company ?? urls[0])?.[1] ?? "";
+}
 
 function formatAddressValue(addr: unknown): string {
   if (typeof addr === "string") return addr.trim();
@@ -101,7 +111,7 @@ function parseContactPayload(data: unknown): LinkedInContact {
   }
 
   walk(data);
-  return { email, phone, address };
+  return { email, phone, address, website: websiteFromPayloadText(JSON.stringify(data ?? {})) };
 }
 
 /**
@@ -156,6 +166,36 @@ export function linkedInDomContactFetch(): LinkedInContact {
     return "";
   }
 
+  // "Website" row: <p>Website</p> + one <a href> per site, labelled "(Company)", "(Personal)", …
+  function websiteFromSections(sections: Element[]): string {
+    const found: Array<{ url: string; label: string }> = [];
+    for (const section of sections) {
+      for (const labelEl of Array.from(section.querySelectorAll("p, h3, dt, span"))) {
+        if (!/^websites?$/i.test(trim(labelEl.textContent))) continue;
+        const row = labelEl.closest("[componentkey]");
+        const scope = row && row !== section ? row : labelEl.parentElement?.parentElement || section;
+        for (const a of Array.from(scope.querySelectorAll("a[href]")) as HTMLAnchorElement[]) {
+          let url = a.href || "";
+          const redirect = url.match(/[?&]url=([^&]+)/);
+          if (/linkedin\.com\/redir/i.test(url) && redirect) url = decodeURIComponent(redirect[1]);
+          if (!/^https?:\/\//i.test(url) || /^https?:\/\/([^/]+\.)?linkedin\.com/i.test(url)) continue;
+          let label = "";
+          let node: Element | null = a;
+          while (node && node !== scope) {
+            if (node.querySelectorAll("a[href^='http']").length > 1) break;
+            label = node.textContent || "";
+            node = node.parentElement;
+          }
+          if (!found.some((w) => w.url === url)) found.push({ url, label: trim(label) });
+        }
+      }
+    }
+    const company = found.find((w) => /\(\s*company\s*\)/i.test(w.label));
+    if (company) return company.url;
+    const other = found.find((w) => !/\(\s*(personal|blog|portfolio|rss|other)\s*\)/i.test(w.label));
+    return other ? other.url : "";
+  }
+
   let email = "";
   let phone = "";
   let address = "";
@@ -163,10 +203,10 @@ export function linkedInDomContactFetch(): LinkedInContact {
   const contactSections = [
     ...document.querySelectorAll('[componentkey*="ContactInfoDetailSection"]'),
     ...Array.from(document.querySelectorAll("dialog")).filter((d) =>
-      /^\s*contact info/i.test(d.textContent || "")
+      /^\s*contact info/i.test(d.querySelector("h1, h2")?.textContent || d.textContent || "")
     ),
     ...Array.from(document.querySelectorAll("[role='dialog']")).filter((d) =>
-      /^\s*contact info/i.test(d.textContent || "")
+      /^\s*contact info/i.test(d.querySelector("h1, h2")?.textContent || d.textContent || "")
     ),
     document.querySelector("[data-view-name='profile-contact-info']"),
     document.querySelector("#contact-info"),
@@ -212,6 +252,16 @@ export function linkedInDomContactFetch(): LinkedInContact {
     }
   }
 
+  if (!phone) {
+    for (const section of contactSections) {
+      const tel = section.querySelector("a[href^='tel:']") as HTMLAnchorElement | null;
+      if (tel) {
+        phone = trim(decodeURIComponent(tel.getAttribute("href") || "").replace(/^tel:/i, ""));
+        break;
+      }
+    }
+  }
+
   for (const section of contactSections) {
     if (address) break;
     const paragraphs = Array.from(section.querySelectorAll("p"));
@@ -225,11 +275,11 @@ export function linkedInDomContactFetch(): LinkedInContact {
     }
   }
 
-  return { email, phone, address };
+  return { email, phone, address, website: websiteFromSections(contactSections) };
 }
 
 function domContactHasData(contact: LinkedInContact): boolean {
-  return !!(contact.email || contact.phone || contact.address);
+  return !!(contact.email || contact.phone || contact.address || contact.website);
 }
 
 /**
@@ -246,8 +296,8 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
   }
 
   // Local copy: this function is injected on its own, so it cannot call module helpers.
-  function hasData(contact: { email: string; phone: string; address: string }): boolean {
-    return !!(contact.email || contact.phone || contact.address);
+  function hasData(contact: LinkedInContact): boolean {
+    return !!(contact.email || contact.phone || contact.address || contact.website);
   }
 
   function extractPhoneFromText(text: string): string {
@@ -293,6 +343,36 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
     return "";
   }
 
+  // "Website" row: <p>Website</p> + one <a href> per site, labelled "(Company)", "(Personal)", …
+  function websiteFromSections(sections: Element[]): string {
+    const found: Array<{ url: string; label: string }> = [];
+    for (const section of sections) {
+      for (const labelEl of Array.from(section.querySelectorAll("p, h3, dt, span"))) {
+        if (!/^websites?$/i.test(trim(labelEl.textContent))) continue;
+        const row = labelEl.closest("[componentkey]");
+        const scope = row && row !== section ? row : labelEl.parentElement?.parentElement || section;
+        for (const a of Array.from(scope.querySelectorAll("a[href]")) as HTMLAnchorElement[]) {
+          let url = a.href || "";
+          const redirect = url.match(/[?&]url=([^&]+)/);
+          if (/linkedin\.com\/redir/i.test(url) && redirect) url = decodeURIComponent(redirect[1]);
+          if (!/^https?:\/\//i.test(url) || /^https?:\/\/([^/]+\.)?linkedin\.com/i.test(url)) continue;
+          let label = "";
+          let node: Element | null = a;
+          while (node && node !== scope) {
+            if (node.querySelectorAll("a[href^='http']").length > 1) break;
+            label = node.textContent || "";
+            node = node.parentElement;
+          }
+          if (!found.some((w) => w.url === url)) found.push({ url, label: trim(label) });
+        }
+      }
+    }
+    const company = found.find((w) => /\(\s*company\s*\)/i.test(w.label));
+    if (company) return company.url;
+    const other = found.find((w) => !/\(\s*(personal|blog|portfolio|rss|other)\s*\)/i.test(w.label));
+    return other ? other.url : "";
+  }
+
   function parseDomContact(): LinkedInContact {
     let email = "";
     let phone = "";
@@ -301,10 +381,10 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
     const contactSections = [
       ...document.querySelectorAll('[componentkey*="ContactInfoDetailSection"]'),
       ...Array.from(document.querySelectorAll("dialog")).filter((d) =>
-        /^\s*contact info/i.test(d.textContent || "")
+        /^\s*contact info/i.test(d.querySelector("h1, h2")?.textContent || d.textContent || "")
       ),
       ...Array.from(document.querySelectorAll("[role='dialog']")).filter((d) =>
-        /^\s*contact info/i.test(d.textContent || "")
+        /^\s*contact info/i.test(d.querySelector("h1, h2")?.textContent || d.textContent || "")
       ),
       document.querySelector("[data-view-name='profile-contact-info']"),
       document.querySelector("#contact-info"),
@@ -350,6 +430,16 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
       }
     }
 
+    if (!phone) {
+      for (const section of contactSections) {
+        const tel = section.querySelector("a[href^='tel:']") as HTMLAnchorElement | null;
+        if (tel) {
+          phone = trim(decodeURIComponent(tel.getAttribute("href") || "").replace(/^tel:/i, ""));
+          break;
+        }
+      }
+    }
+
     for (const section of contactSections) {
       if (address) break;
       const paragraphs = Array.from(section.querySelectorAll("p"));
@@ -363,7 +453,7 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
       }
     }
 
-    return { email, phone, address };
+    return { email, phone, address, website: websiteFromSections(contactSections) };
   }
 
   function isContactPanelOpen(): boolean {
@@ -420,7 +510,7 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
 
   function closeContactPanel(): void {
     for (const dialog of Array.from(document.querySelectorAll("dialog, [role='dialog']"))) {
-      if (!/^\s*contact info/i.test(dialog.textContent || "")) continue;
+      if (!/^\s*contact info/i.test(dialog.querySelector("h1, h2")?.textContent || dialog.textContent || "")) continue;
       const close = dialog.querySelector(
         "button[aria-label*='Dismiss' i], button[aria-label*='Close' i]"
       ) as HTMLElement | null;
@@ -450,7 +540,7 @@ export async function linkedInAutoOpenContactAndFetch(): Promise<LinkedInContact
 
 export async function linkedInVoyagerContactFetch(): Promise<LinkedInContact> {
   // Injected on its own: no module helpers or constants may be referenced here.
-  const empty = { email: "", phone: "", address: "" };
+  const empty = { email: "", phone: "", address: "", website: "" };
   const match = window.location.href.match(/linkedin\.com\/in\/([^/?#]+)/i);
   if (!match) return empty;
 
@@ -462,7 +552,16 @@ export async function linkedInVoyagerContactFetch(): Promise<LinkedInContact> {
       (text.match(/"number"\s*:\s*"(\+?[0-9][0-9\s\-().]{6,})"/) || [])[1] ||
       "";
     const address = (text.match(/"address"\s*:\s*"([^"]{4,220})"/) || [])[1] || "";
-    return { email: email.trim(), phone: phone.trim(), address: address.trim() };
+    let website = "";
+    const block = text.match(/"websites"\s*:\s*\[([\s\S]*?)\]\s*[,}]/);
+    if (block) {
+      const urls = Array.from(block[1].matchAll(/"url"\s*:\s*"(https?:[^"]+)"/g));
+      const company = urls.find((m) =>
+        /COMPANY/i.test(block[1].slice(Math.max(0, (m.index ?? 0) - 300), (m.index ?? 0) + 300))
+      );
+      website = (company ?? urls[0])?.[1] ?? "";
+    }
+    return { email: email.trim(), phone: phone.trim(), address: address.trim(), website };
   }
 
   const vanity = decodeURIComponent(match[1]);
@@ -487,7 +586,7 @@ export async function linkedInVoyagerContactFetch(): Promise<LinkedInContact> {
       });
       if (!res.ok) continue;
       const contact = readPayload(await res.json());
-      if (contact.email || contact.phone || contact.address) return contact;
+      if (contact.email || contact.phone || contact.address || contact.website) return contact;
     } catch {
       /* try next */
     }
@@ -506,6 +605,7 @@ function mergeContacts(primary: LinkedInContact, secondary: LinkedInContact): Li
     email: primary.email || secondary.email,
     phone: primary.phone || secondary.phone,
     address: primary.address || secondary.address,
+    website: primary.website || secondary.website,
   };
 }
 
@@ -559,7 +659,7 @@ export async function fetchLinkedInContactFromTab(
     /* fall through */
   }
 
-  if (!voyagerContact.email && !voyagerContact.phone && !voyagerContact.address) {
+  if (!domContactHasData(voyagerContact)) {
     try {
       const vanity = getVanityName(tabUrl)!;
       const cookieMap = new Map<string, string>();

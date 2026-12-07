@@ -149,7 +149,7 @@ export async function fetchClientTypes(session: ExtensionSession): Promise<Clien
 
 export async function saveClientContact(
   form: ClientContactForm,
-  client: { id?: string; name?: string; type?: string },
+  client: { id?: string; name?: string; type?: string; website?: string },
   photo: File | null,
   session: ExtensionSession
 ): Promise<SaveClientContactResult> {
@@ -160,6 +160,8 @@ export async function saveClientContact(
     formData.append("client_name", client.name.trim());
     if (client.type) formData.append("client_type", client.type);
   }
+  // New clients get it; an existing client only gets it if it has no website yet.
+  if (client.website?.trim()) formData.append("client_website", client.website.trim().slice(0, 255));
 
   formData.append("first_name", form.firstName.trim() || "Unknown");
   if (form.lastName.trim()) formData.append("last_name", form.lastName.trim());
